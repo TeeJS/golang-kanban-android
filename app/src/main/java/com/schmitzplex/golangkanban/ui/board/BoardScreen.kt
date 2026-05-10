@@ -6,9 +6,12 @@ import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,6 +43,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.schmitzplex.golangkanban.data.model.Card
 import com.schmitzplex.golangkanban.data.model.Status
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.roundToInt
@@ -74,6 +80,7 @@ fun BoardScreen(
 
     // Edit-card dialog state
     var editingCard       by remember { mutableStateOf<DisplayCard?>(null) }
+    var creatingCard      by remember { mutableStateOf(false) }
     var deleteConfirmCard by remember { mutableStateOf<DisplayCard?>(null) }
     var clearConfirmSlug  by remember { mutableStateOf<String?>(null) }
 
@@ -149,7 +156,7 @@ fun BoardScreen(
                     actions = {
                         IconButton(onClick = {
                             viewModel.clearError()
-                            viewModel.createCard("New Card", "", "")
+                            creatingCard = true
                         }) {
                             Icon(
                                 imageVector = Icons.Default.Add,
@@ -211,6 +218,10 @@ fun BoardScreen(
                                     isDragTarget = targetStatusSlug == statusSlug && draggingCard != null,
                                     onSectionPositioned = { y -> statusTopY[statusSlug] = y },
                                     onCardTap = { card -> editingCard = card },
+                                    onCardSwipeDelete = { card -> viewModel.deleteCard(card.id) },
+                                    onCardSwipeDone = { card ->
+                                        viewModel.moveCard(card.id, "done", card.category)
+                                    },
                                     onClearStatus = if (statusSlug == "done" && statusCards.isNotEmpty()) {
                                         { clearConfirmSlug = statusSlug }
                                     } else null,
@@ -259,14 +270,32 @@ fun BoardScreen(
         }
 
         editingCard?.let { card ->
-            EditCardDialog(
-                card = card,
+            CardFormDialog(
+                titleText = "Edit Card",
+                initialTitle = card.title,
+                initialDescription = card.description.orEmpty(),
+                initialSubtasks = card.subtasks.orEmpty(),
                 onDismiss = { editingCard = null },
                 onSave = { title, description, subtasks ->
                     viewModel.updateCard(card.id, title, description, subtasks)
                     editingCard = null
                 },
                 onDeleteClick = { deleteConfirmCard = card }
+            )
+        }
+
+        if (creatingCard) {
+            CardFormDialog(
+                titleText = "New Card",
+                initialTitle = "",
+                initialDescription = "",
+                initialSubtasks = "",
+                onDismiss = { creatingCard = false },
+                onSave = { title, description, subtasks ->
+                    viewModel.createCard(title, description, subtasks)
+                    creatingCard = false
+                },
+                onDeleteClick = null
             )
         }
 
@@ -318,6 +347,8 @@ fun StatusSection(
     isDragTarget: Boolean,
     onSectionPositioned: (Float) -> Unit,
     onCardTap: (DisplayCard) -> Unit,
+    onCardSwipeDelete: (DisplayCard) -> Unit,
+    onCardSwipeDone: (DisplayCard) -> Unit,
     onClearStatus: (() -> Unit)?,
     onCardDragStart: (DisplayCard, Float) -> Unit,
     onCardDrag: (Float) -> Unit,
@@ -393,6 +424,8 @@ fun StatusSection(
                     card = card,
                     isDragging = card.id == draggingCardId,
                     onTap = { onCardTap(card) },
+                    onSwipeDelete = { onCardSwipeDelete(card) },
+                    onSwipeDone = { onCardSwipeDone(card) },
                     onDragStart = onCardDragStart,
                     onDrag = onCardDrag,
                     onDragEnd = onCardDragEnd
@@ -408,45 +441,131 @@ fun DraggableCard(
     card: DisplayCard,
     isDragging: Boolean,
     onTap: () -> Unit,
+    onSwipeDelete: () -> Unit,
+    onSwipeDone: () -> Unit,
     onDragStart: (DisplayCard, Float) -> Unit,
     onDrag: (Float) -> Unit,
     onDragEnd: () -> Unit
 ) {
     var cardGlobalY by remember { mutableStateOf(0f) }
+    val showDoneAction = card.status != "done"
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .alpha(if (isDragging) 0.25f else 1f)
-            .onGloballyPositioned { coords ->
-                cardGlobalY = coords.positionInRoot().y
-            }
-            .pointerInput(card.id) {
-                detectTapGestures(onTap = { onTap() })
-            }
-            .pointerInput(card.id) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { localOffset ->
-                        onDragStart(card, cardGlobalY + localOffset.y)
+    val density = LocalDensity.current
+    val revealWidth = 96.dp
+    val revealPx = with(density) { revealWidth.toPx() }
+    val offsetX = remember(card.id) { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        // Done button background — revealed when card slides RIGHT
+        if (showDoneAction) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(revealWidth)
+                    .matchParentSize()
+                    .background(Color(0xFF1976D2), RoundedCornerShape(8.dp))
+                    .clickable(enabled = offsetX.value > revealPx / 4) {
+                        onSwipeDone()
+                        scope.launch { offsetX.animateTo(0f, tween(150)) }
                     },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        onDrag(dragAmount.y)
-                    },
-                    onDragEnd = onDragEnd,
-                    onDragCancel = onDragEnd
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    text = "Done",
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 24.dp)
                 )
             }
-    ) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(8.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
+        }
+
+        // Delete button background — revealed when card slides LEFT
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .width(revealWidth)
+                .matchParentSize()
+                .background(Color(0xFFD32F2F), RoundedCornerShape(8.dp))
+                .clickable(enabled = offsetX.value < -revealPx / 4) {
+                    onSwipeDelete()
+                },
+            contentAlignment = Alignment.CenterEnd
         ) {
-            CardContent(card = card)
+            Text(
+                text = "Delete",
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(end = 24.dp)
+            )
+        }
+
+        // Foreground card — draggable horizontally for swipe-reveal,
+        // long-press-vertical for column drag, tap for edit
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .fillMaxWidth()
+                .alpha(if (isDragging) 0.25f else 1f)
+                .onGloballyPositioned { coords ->
+                    cardGlobalY = coords.positionInRoot().y
+                }
+                .pointerInput(card.id) {
+                    detectTapGestures(onTap = {
+                        if (offsetX.value != 0f) {
+                            scope.launch { offsetX.animateTo(0f, tween(150)) }
+                        } else {
+                            onTap()
+                        }
+                    })
+                }
+                .pointerInput(card.id) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { localOffset ->
+                            onDragStart(card, cardGlobalY + localOffset.y)
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            onDrag(dragAmount.y)
+                        },
+                        onDragEnd = onDragEnd,
+                        onDragCancel = onDragEnd
+                    )
+                }
+                .pointerInput(card.id, showDoneAction) {
+                    coroutineScope {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                val target = when {
+                                    offsetX.value > revealPx / 2 && showDoneAction -> revealPx
+                                    offsetX.value < -revealPx / 2 -> -revealPx
+                                    else -> 0f
+                                }
+                                launch { offsetX.animateTo(target, tween(180)) }
+                            },
+                            onHorizontalDrag = { change, dx ->
+                                change.consume()
+                                launch {
+                                    val raw = offsetX.value + dx
+                                    val min = -revealPx
+                                    val max = if (showDoneAction) revealPx else 0f
+                                    offsetX.snapTo(raw.coerceIn(min, max))
+                                }
+                            }
+                        )
+                    }
+                }
+        ) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            ) {
+                CardContent(card = card)
+            }
         }
     }
 }
@@ -573,19 +692,22 @@ fun HelpdeskWebView(url: String, hideSlugs: List<String>, modifier: Modifier = M
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EditCardDialog(
-    card: DisplayCard,
+fun CardFormDialog(
+    titleText: String,
+    initialTitle: String,
+    initialDescription: String,
+    initialSubtasks: String,
     onDismiss: () -> Unit,
     onSave: (title: String, description: String, subtasks: String) -> Unit,
-    onDeleteClick: () -> Unit
+    onDeleteClick: (() -> Unit)?
 ) {
-    var title       by remember(card.id) { mutableStateOf(card.title) }
-    var description by remember(card.id) { mutableStateOf(card.description.orEmpty()) }
-    var subtasks    by remember(card.id) { mutableStateOf(card.subtasks.orEmpty()) }
+    var title       by remember(initialTitle) { mutableStateOf(initialTitle) }
+    var description by remember(initialDescription) { mutableStateOf(initialDescription) }
+    var subtasks    by remember(initialSubtasks) { mutableStateOf(initialSubtasks) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Edit Card") },
+        title = { Text(titleText) },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 OutlinedTextField(
@@ -624,8 +746,10 @@ fun EditCardDialog(
         },
         dismissButton = {
             Row {
-                TextButton(onClick = onDeleteClick) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                if (onDeleteClick != null) {
+                    TextButton(onClick = onDeleteClick) {
+                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                    }
                 }
                 TextButton(onClick = onDismiss) { Text("Cancel") }
             }
