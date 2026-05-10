@@ -1,0 +1,26 @@
+# Project-level Gradle file.
+# Add project specific Gradle settings here.
+
+# The Gradle daemon ensures that you have a consistent build environment
+org.gradle.daemon=true
+
+# Enable configuration cache for faster builds
+org.gradle.configuration-cache=true
+
+# Configure JVM arguments for the daemon
+org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+
+# Enable Kotlin parallel compilation
+kotlin.incremental=true
+kotlin.caching.enabled=true
+
+# AndroidX
+android.useAndroidX=true
+
+# Enable non-transitive R class
+android.nonTransitiveRClass=true
+
+# Enable newer compilation results
+android.defaults.buildfeatures.buildconfig=true
+android.defaults.buildfeatures.resvalues=true
+android.defaults.buildfeatures.manifest=true
