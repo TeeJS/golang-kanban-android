@@ -132,6 +132,24 @@ class BoardViewModel @Inject constructor(
         }
     }
 
+    fun clearStatus(statusSlug: String) {
+        val categorySlug = _selectedCategory.value?.slug ?: return
+        val toDelete = _cards.value.filter {
+            it.status == statusSlug && it.category == categorySlug
+        }
+        if (toDelete.isEmpty()) return
+        viewModelScope.launch {
+            var failures = 0
+            for (card in toDelete) {
+                repository.deleteCard(card.id).onFailure { failures++ }
+            }
+            if (failures > 0) {
+                _snackbarMessage.value = "Cleared with $failures failure(s)"
+            }
+            loadAllData()
+        }
+    }
+
     fun moveCard(id: Int, status: String, category: String) {
         viewModelScope.launch {
             repository.moveCard(id, status, category)

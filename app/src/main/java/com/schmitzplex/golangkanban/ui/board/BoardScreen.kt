@@ -9,13 +9,16 @@ import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowDropUp
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -68,6 +71,11 @@ fun BoardScreen(
     }
 
     var categoryMenuExpanded by remember { mutableStateOf(false) }
+
+    // Edit-card dialog state
+    var editingCard       by remember { mutableStateOf<DisplayCard?>(null) }
+    var deleteConfirmCard by remember { mutableStateOf<DisplayCard?>(null) }
+    var clearConfirmSlug  by remember { mutableStateOf<String?>(null) }
 
     // Drag-and-drop state
     var draggingCard  by remember { mutableStateOf<DisplayCard?>(null) }
@@ -202,6 +210,10 @@ fun BoardScreen(
                                     draggingCardId = draggingCard?.id,
                                     isDragTarget = targetStatusSlug == statusSlug && draggingCard != null,
                                     onSectionPositioned = { y -> statusTopY[statusSlug] = y },
+                                    onCardTap = { card -> editingCard = card },
+                                    onClearStatus = if (statusSlug == "done" && statusCards.isNotEmpty()) {
+                                        { clearConfirmSlug = statusSlug }
+                                    } else null,
                                     onCardDragStart = { card, globalY ->
                                         draggingCard = card
                                         dragCurrentY = globalY
@@ -245,6 +257,55 @@ fun BoardScreen(
                 CardContent(card = card)
             }
         }
+
+        editingCard?.let { card ->
+            EditCardDialog(
+                card = card,
+                onDismiss = { editingCard = null },
+                onSave = { title, description, subtasks ->
+                    viewModel.updateCard(card.id, title, description, subtasks)
+                    editingCard = null
+                },
+                onDeleteClick = { deleteConfirmCard = card }
+            )
+        }
+
+        deleteConfirmCard?.let { card ->
+            AlertDialog(
+                onDismissRequest = { deleteConfirmCard = null },
+                title = { Text("Delete card?") },
+                text = { Text("\"${card.title}\" will be permanently deleted.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        viewModel.deleteCard(card.id)
+                        deleteConfirmCard = null
+                        editingCard = null
+                    }) { Text("Delete") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteConfirmCard = null }) { Text("Cancel") }
+                }
+            )
+        }
+
+        clearConfirmSlug?.let { slug ->
+            val count = displayCards[slug]?.size ?: 0
+            val statusName = statuses.find { it.slug == slug }?.name ?: slug
+            AlertDialog(
+                onDismissRequest = { clearConfirmSlug = null },
+                title = { Text("Clear $statusName?") },
+                text = { Text("Permanently delete $count card(s) in $statusName for ${selectedCategory?.name ?: "this category"}.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        viewModel.clearStatus(slug)
+                        clearConfirmSlug = null
+                    }) { Text("Clear") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { clearConfirmSlug = null }) { Text("Cancel") }
+                }
+            )
+        }
     }
 }
 
@@ -256,6 +317,8 @@ fun StatusSection(
     draggingCardId: Int?,
     isDragTarget: Boolean,
     onSectionPositioned: (Float) -> Unit,
+    onCardTap: (DisplayCard) -> Unit,
+    onClearStatus: (() -> Unit)?,
     onCardDragStart: (DisplayCard, Float) -> Unit,
     onCardDrag: (Float) -> Unit,
     onCardDragEnd: () -> Unit
@@ -289,6 +352,19 @@ fun StatusSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Divider(modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
+            if (onClearStatus != null) {
+                IconButton(
+                    onClick = onClearStatus,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "Clear $statusName",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
 
         if (cards.isEmpty()) {
@@ -316,6 +392,7 @@ fun StatusSection(
                 DraggableCard(
                     card = card,
                     isDragging = card.id == draggingCardId,
+                    onTap = { onCardTap(card) },
                     onDragStart = onCardDragStart,
                     onDrag = onCardDrag,
                     onDragEnd = onCardDragEnd
@@ -330,6 +407,7 @@ fun StatusSection(
 fun DraggableCard(
     card: DisplayCard,
     isDragging: Boolean,
+    onTap: () -> Unit,
     onDragStart: (DisplayCard, Float) -> Unit,
     onDrag: (Float) -> Unit,
     onDragEnd: () -> Unit
@@ -342,6 +420,9 @@ fun DraggableCard(
             .alpha(if (isDragging) 0.25f else 1f)
             .onGloballyPositioned { coords ->
                 cardGlobalY = coords.positionInRoot().y
+            }
+            .pointerInput(card.id) {
+                detectTapGestures(onTap = { onTap() })
             }
             .pointerInput(card.id) {
                 detectDragGesturesAfterLongPress(
@@ -487,6 +568,68 @@ fun HelpdeskWebView(url: String, hideSlugs: List<String>, modifier: Modifier = M
             }
         },
         modifier = modifier
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EditCardDialog(
+    card: DisplayCard,
+    onDismiss: () -> Unit,
+    onSave: (title: String, description: String, subtasks: String) -> Unit,
+    onDeleteClick: () -> Unit
+) {
+    var title       by remember(card.id) { mutableStateOf(card.title) }
+    var description by remember(card.id) { mutableStateOf(card.description.orEmpty()) }
+    var subtasks    by remember(card.id) { mutableStateOf(card.subtasks.orEmpty()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Card") },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Title") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions.Default,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Description") },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = subtasks,
+                    onValueChange = { subtasks = it },
+                    label = { Text("Subtasks (one per line)") },
+                    minLines = 2,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(title.trim(), description.trim(), subtasks.trim()) },
+                enabled = title.isNotBlank()
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onDeleteClick) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        }
     )
 }
 
