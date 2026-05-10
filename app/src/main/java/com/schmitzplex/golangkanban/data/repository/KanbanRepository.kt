@@ -91,11 +91,11 @@ class KanbanRepository @Inject constructor(
         subtasks: String,
         status: String,
         category: String
-    ): Result<Card> {
+    ): Result<Unit> {
         return try {
             val response = api.createCard(title, description, subtasks, status, category)
             if (response.isSuccessful) {
-                Result.success(response.body() ?: throw Exception("Empty response"))
+                Result.success(Unit)
             } else {
                 Result.failure(Exception("Failed to create card: ${response.code()}"))
             }

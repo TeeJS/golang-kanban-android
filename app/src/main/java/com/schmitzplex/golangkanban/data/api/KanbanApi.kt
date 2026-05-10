@@ -38,7 +38,7 @@ interface KanbanApi {
         @Field("subtasks") subtasks: String?,
         @Field("status") status: String?,
         @Field("category") category: String?
-    ): Response<Card>
+    ): Response<Unit>
 
     @FormUrlEncoded
     @POST("card/{id}/update")
